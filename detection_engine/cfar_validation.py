@@ -26,7 +26,6 @@ def run_cfar_validation(
     number_of_trials: int = 100,
     desired_pfa: float = 0.01,
 ):
-
     # ----------------------------------------------------------
     # STEP 1: VALIDATE INPUTS
     # ----------------------------------------------------------
@@ -37,7 +36,6 @@ def run_cfar_validation(
     if not 0 < desired_pfa < 1:
         raise ValueError("Desired Pfa must be between 0 and 1.")
 
-    # Base configuration contains all radar parameters.
     base_config = RadarConfig()
 
     total_false_detections = 0
@@ -57,53 +55,40 @@ def run_cfar_validation(
 
     for trial in range(number_of_trials):
 
-        # Create a new configuration for this trial.
-        #
-        # IMPORTANT:
-        # Your RadarConfig uses "random_seed", not "seed".
-        # Every trial gets a different random seed.
-
         trial_config = replace(
             base_config,
-            random_seed=base_config.random_seed + trial
+            random_seed=base_config.random_seed + trial,
         )
 
-        # Generate noise-only radar data.
-        # Empty targets means no simulated target echoes.
         received_pulses = simulate_received_pulses(
             trial_config,
-            targets=[]
+            targets=[],
         )
 
-        # Generate Range-Doppler map.
         result = process_range_doppler(
             received_pulses,
-            trial_config
+            trial_config,
         )
 
-        # Convert complex values into power.
         power_map = np.abs(
             result.range_doppler_map
         ) ** 2
 
-        # Apply 2D CA-CFAR.
         detections, threshold_map, noise_map = ca_cfar_2d(
             power_map=power_map,
             guard_cells=(2, 2),
             training_cells=(4, 4),
-            pfa=desired_pfa
+            pfa=desired_pfa,
         )
 
-        # Only include cells where a CFAR threshold exists.
         valid_cells = np.isfinite(threshold_map)
 
-        valid_count = np.count_nonzero(valid_cells)
+        valid_count = int(np.count_nonzero(valid_cells))
 
-        false_count = np.count_nonzero(
-            detections & valid_cells
+        false_count = int(
+            np.count_nonzero(detections & valid_cells)
         )
 
-        # Calculate empirical Pfa for this trial.
         trial_pfa = (
             false_count / valid_count
             if valid_count > 0
@@ -113,7 +98,7 @@ def run_cfar_validation(
         total_false_detections += false_count
         total_valid_cells += valid_count
 
-        trial_pfa_values.append(trial_pfa)
+        trial_pfa_values.append(float(trial_pfa))
 
         print(
             f"Trial {trial + 1:03d}/{number_of_trials} | "
@@ -137,40 +122,48 @@ def run_cfar_validation(
     std_trial_pfa = float(np.std(trial_pfa_values))
 
     # ----------------------------------------------------------
-    # STEP 4: DISPLAY FINAL RESULTS
+    # STEP 4: CREATE STRUCTURED RESULTS
+    # ----------------------------------------------------------
+
+    validation_results = {
+        "number_of_trials": number_of_trials,
+        "desired_pfa": float(desired_pfa),
+        "empirical_pfa": float(empirical_pfa),
+        "empirical_pfa_percent": float(empirical_pfa * 100),
+        "mean_trial_pfa": mean_trial_pfa,
+        "std_trial_pfa": std_trial_pfa,
+        "total_valid_cells": total_valid_cells,
+        "total_false_detections": total_false_detections,
+        "trial_pfa_values": trial_pfa_values,
+    }
+
+    # ----------------------------------------------------------
+    # STEP 5: DISPLAY FINAL RESULTS
     # ----------------------------------------------------------
 
     print("\nFINAL VALIDATION RESULTS")
     print("========================")
 
     print(f"Total trials: {number_of_trials}")
-
     print(f"Total valid cells: {total_valid_cells}")
-
-    print(
-        f"Total false detections: "
-        f"{total_false_detections}"
-    )
-
+    print(f"Total false detections: {total_false_detections}")
     print(f"Desired Pfa: {desired_pfa:.5f}")
-
     print(f"Empirical Pfa: {empirical_pfa:.5f}")
-
-    print(
-        f"Empirical Pfa (%): "
-        f"{empirical_pfa * 100:.3f}%"
-    )
-
+    print(f"Empirical Pfa (%): {empirical_pfa * 100:.3f}%")
     print(f"Mean trial Pfa: {mean_trial_pfa:.5f}")
-
     print(f"Standard deviation: {std_trial_pfa:.5f}")
 
     print("\nVALIDATION COMPLETE")
 
+    return validation_results
+
 
 if __name__ == "__main__":
 
-    run_cfar_validation(
+    results = run_cfar_validation(
         number_of_trials=100,
-        desired_pfa=0.01
+        desired_pfa=0.01,
     )
+
+    print("\nReturned structured results:")
+    print(results)

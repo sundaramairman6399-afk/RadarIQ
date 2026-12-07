@@ -46,8 +46,6 @@ TRAINING_CELLS = (4, 4)
 
 MIN_CLUSTER_SIZE = 2
 
-# A detection is considered successful if its extracted
-# range and velocity are sufficiently close to the true target.
 RANGE_TOLERANCE_M = 30.0
 VELOCITY_TOLERANCE_MPS = 0.5
 
@@ -78,21 +76,30 @@ TARGETS = [
 
 
 # ---------------------------------------------------------
+# VALIDATE TRIAL COUNT
+# ---------------------------------------------------------
+
+def validate_trial_count(number_of_trials):
+    if (
+        isinstance(number_of_trials, bool)
+        or not isinstance(number_of_trials, int)
+        or number_of_trials < 1
+    ):
+        raise ValueError(
+            "Number of trials must be a positive integer."
+        )
+
+
+# ---------------------------------------------------------
 # CHECK WHETHER A TARGET WAS DETECTED
 # ---------------------------------------------------------
 
 def target_was_detected(true_target, detected_targets):
     """
-    Compare extracted detections against the known target.
-
     A detection counts as successful when BOTH conditions hold:
 
         Absolute range error <= range tolerance
-
         Absolute velocity error <= velocity tolerance
-
-    This allows small estimation differences without counting
-    distant noise clusters as successful detections.
     """
 
     for detection in detected_targets:
@@ -118,7 +125,13 @@ def target_was_detected(true_target, detected_targets):
 # RUN MONTE CARLO VALIDATION FOR ONE TARGET
 # ---------------------------------------------------------
 
-def validate_target(target, target_number):
+def validate_target(
+    target,
+    target_number,
+    number_of_trials=NUM_TRIALS,
+):
+
+    validate_trial_count(number_of_trials)
 
     successful_detections = 0
 
@@ -129,13 +142,12 @@ def validate_target(target, target_number):
     print(f"True range: {target.range_m:.2f} m")
     print(f"True velocity: {target.velocity_mps:+.4f} m/s")
     print(f"Target amplitude: {target.amplitude}")
-    print(f"Monte Carlo trials: {NUM_TRIALS}")
+    print(f"Monte Carlo trials: {number_of_trials}")
 
-    for trial in range(NUM_TRIALS):
+    for trial in range(number_of_trials):
 
-        # -------------------------------------------------
-        # 1. Generate a new random seed for every trial.
-        # -------------------------------------------------
+        # Use reproducible seeds.
+        # The first 10 trials are identical in quick and full modes.
 
         trial_config = replace(
             BASE_CONFIG,
@@ -144,30 +156,23 @@ def validate_target(target, target_number):
             + trial,
         )
 
-        # -------------------------------------------------
-        # 2. Simulate radar pulses containing this target.
-        # -------------------------------------------------
+        # 1. Simulate radar pulses containing this target.
 
         received_pulses = simulate_received_pulses(
             trial_config,
             [target],
         )
 
-        # -------------------------------------------------
-        # 3. Generate the Range-Doppler map.
-        # -------------------------------------------------
+        # 2. Generate the Range-Doppler map.
 
         result = process_range_doppler(
             received_pulses,
             trial_config,
         )
 
-        # CFAR operates on power, not complex magnitude.
         power_map = abs(result.range_doppler_map) ** 2
 
-        # -------------------------------------------------
-        # 4. Apply 2D CA-CFAR.
-        # -------------------------------------------------
+        # 3. Apply 2D CA-CFAR.
 
         detections, threshold_map, noise_map = ca_cfar_2d(
             power_map,
@@ -176,9 +181,7 @@ def validate_target(target, target_number):
             pfa=PFA,
         )
 
-        # -------------------------------------------------
-        # 5. Extract detection clusters.
-        # -------------------------------------------------
+        # 4. Extract detection clusters.
 
         extracted_targets = extract_targets(
             detections,
@@ -188,65 +191,81 @@ def validate_target(target, target_number):
             min_cluster_size=MIN_CLUSTER_SIZE,
         )
 
-        # -------------------------------------------------
-        # 6. Check whether the actual target was detected.
-        # -------------------------------------------------
+        # 5. Check whether the actual target was detected.
 
         if target_was_detected(target, extracted_targets):
             successful_detections += 1
 
-        # Display progress every 20 trials.
-        if (trial + 1) % 20 == 0:
+        if (trial + 1) % 20 == 0 or trial + 1 == number_of_trials:
             print(
-                f"Completed {trial + 1}/{NUM_TRIALS} trials"
+                f"Completed {trial + 1}/{number_of_trials} trials"
             )
 
-    # -----------------------------------------------------
-    # 7. Calculate Probability of Detection.
-    # -----------------------------------------------------
+    # 6. Calculate Probability of Detection.
 
-    pd = successful_detections / NUM_TRIALS
+    failed_detections = (
+        number_of_trials - successful_detections
+    )
+
+    pd = successful_detections / number_of_trials
 
     print("\nTARGET RESULTS")
     print(f"Successful detections: {successful_detections}")
-    print(f"Failed detections: {NUM_TRIALS - successful_detections}")
+    print(f"Failed detections: {failed_detections}")
     print(f"Probability of Detection: {pd:.4f}")
     print(f"Probability of Detection (%): {pd * 100:.2f}%")
 
-    return pd
+    return {
+        "target_number": target_number,
+        "range_m": target.range_m,
+        "velocity_mps": target.velocity_mps,
+        "amplitude": target.amplitude,
+        "number_of_trials": number_of_trials,
+        "successful_detections": successful_detections,
+        "failed_detections": failed_detections,
+        "pd": pd,
+        "pd_percent": pd * 100,
+    }
 
 
 # ---------------------------------------------------------
 # MAIN EXPERIMENT
 # ---------------------------------------------------------
 
-def main():
+def main(number_of_trials=NUM_TRIALS):
+
+    validate_trial_count(number_of_trials)
 
     print("=" * 60)
     print("RADARIQ - PROBABILITY OF DETECTION VALIDATION")
     print("=" * 60)
 
-    print(f"Monte Carlo trials per target: {NUM_TRIALS}")
+    print(f"Monte Carlo trials per target: {number_of_trials}")
     print(f"Desired Pfa: {PFA}")
     print(f"Range tolerance: {RANGE_TOLERANCE_M} m")
     print(f"Velocity tolerance: {VELOCITY_TOLERANCE_MPS} m/s")
 
-    results = []
+    target_results = []
 
     # Test every target independently.
+
     for index, target in enumerate(TARGETS, start=1):
 
-        pd = validate_target(target, index)
+        result = validate_target(
+            target,
+            index,
+            number_of_trials=number_of_trials,
+        )
 
-        results.append((target, pd))
+        target_results.append(result)
 
     # -----------------------------------------------------
     # FINAL SUMMARY
     # -----------------------------------------------------
 
-    print("\n" + "=" * 60)
+    print("\n" + "=" * 70)
     print("FINAL PROBABILITY OF DETECTION RESULTS")
-    print("=" * 60)
+    print("=" * 70)
 
     print(
         f"{'Range (m)':<15}"
@@ -255,20 +274,89 @@ def main():
         f"{'Pd (%)':<10}"
     )
 
-    print("-" * 60)
+    print("-" * 70)
 
-    for target, pd in results:
+    for result in target_results:
 
         print(
-            f"{target.range_m:<15.2f}"
-            f"{target.velocity_mps:<20.4f}"
-            f"{target.amplitude:<15.2f}"
-            f"{pd * 100:<10.2f}"
+            f"{result['range_m']:<15.2f}"
+            f"{result['velocity_mps']:<20.4f}"
+            f"{result['amplitude']:<15.2f}"
+            f"{result['pd_percent']:<10.2f}"
         )
 
-    print("=" * 60)
-    print("PD VALIDATION COMPLETE")
+    # -----------------------------------------------------
+    # OVERALL RESULTS
+    # -----------------------------------------------------
 
+    total_trials = sum(
+        result["number_of_trials"]
+        for result in target_results
+    )
+
+    total_successful = sum(
+        result["successful_detections"]
+        for result in target_results
+    )
+
+    total_failed = sum(
+        result["failed_detections"]
+        for result in target_results
+    )
+
+    overall_pd = (
+        total_successful / total_trials
+        if total_trials > 0
+        else 0.0
+    )
+
+    print("\nOVERALL VALIDATION RESULTS")
+    print("-" * 40)
+    print(f"Total target trials: {total_trials}")
+    print(f"Successful detections: {total_successful}")
+    print(f"Failed detections: {total_failed}")
+    print(f"Overall Pd: {overall_pd:.4f}")
+    print(f"Overall Pd (%): {overall_pd * 100:.2f}%")
+
+    print("\nPD VALIDATION COMPLETE")
+
+    validation_results = {
+        "number_of_trials_per_target": number_of_trials,
+        "total_trials": total_trials,
+        "desired_pfa": PFA,
+        "guard_cells": GUARD_CELLS,
+        "training_cells": TRAINING_CELLS,
+        "min_cluster_size": MIN_CLUSTER_SIZE,
+        "range_tolerance_m": RANGE_TOLERANCE_M,
+        "velocity_tolerance_mps": VELOCITY_TOLERANCE_MPS,
+        "total_successful_detections": total_successful,
+        "total_failed_detections": total_failed,
+        "overall_pd": overall_pd,
+        "overall_pd_percent": overall_pd * 100,
+        "targets": target_results,
+    }
+
+    return validation_results
+
+
+# ---------------------------------------------------------
+# RUN VALIDATION
+# ---------------------------------------------------------
 
 if __name__ == "__main__":
-    main()
+
+    results = main()
+
+    print("\nRETURNED STRUCTURED RESULTS")
+    print("=" * 60)
+
+    print(f"Overall Pd: {results['overall_pd']:.4f}")
+    print(f"Total trials: {results['total_trials']}")
+
+    for target in results["targets"]:
+
+        print(
+            f"Target {target['target_number']}: "
+            f"Range={target['range_m']:.2f} m, "
+            f"Pd={target['pd_percent']:.2f}%"
+        )

@@ -6,14 +6,6 @@ Purpose:
     Study how target signal strength affects the probability
     that the 2D CA-CFAR detector successfully detects a target.
 
-Experiment:
-    1. Keep noise level fixed.
-    2. Change target amplitude.
-    3. Run independent Monte Carlo trials.
-    4. Measure target detection probability.
-    5. Estimate input echo-to-noise ratio.
-    6. Plot Pd versus SNR.
-
 SNR is measured on raw received complex samples,
 before matched filtering.
 """
@@ -50,7 +42,6 @@ MIN_CLUSTER_SIZE = 2
 RANGE_TOLERANCE_M = 30.0
 VELOCITY_TOLERANCE_MPS = 0.5
 
-# Test much weaker signals than the previous experiment.
 AMPLITUDES = [
     0.005,
     0.01,
@@ -69,7 +60,22 @@ TARGET_VELOCITY_MPS = -1.875
 
 
 # =========================================================
-# 2. CALCULATE INPUT SIGNAL-TO-NOISE RATIO
+# 2. VALIDATE TRIAL COUNT
+# =========================================================
+
+def validate_trial_count(number_of_trials):
+    """Ensure the requested number of Monte Carlo trials is valid."""
+
+    if (
+        not isinstance(number_of_trials, int)
+        or isinstance(number_of_trials, bool)
+        or number_of_trials <= 0
+    ):
+        raise ValueError("number_of_trials must be a positive integer.")
+
+
+# =========================================================
+# 3. CALCULATE INPUT SIGNAL-TO-NOISE RATIO
 # =========================================================
 
 def calculate_input_snr_db(received_with_target, noise_only):
@@ -82,8 +88,6 @@ def calculate_input_snr_db(received_with_target, noise_only):
     Subtracting the two signals isolates the target echo.
 
     SNR = target echo power / noise power
-
-    SNR in dB = 10 * log10(SNR)
     """
 
     target_echo = received_with_target - noise_only
@@ -103,7 +107,7 @@ def calculate_input_snr_db(received_with_target, noise_only):
 
 
 # =========================================================
-# 3. CHECK WHETHER THE TARGET WAS DETECTED
+# 4. CHECK WHETHER THE TARGET WAS DETECTED
 # =========================================================
 
 def target_was_detected(true_target, detected_targets):
@@ -111,11 +115,7 @@ def target_was_detected(true_target, detected_targets):
     A detection is successful when BOTH conditions hold:
 
         Range error <= range tolerance
-
         Velocity error <= velocity tolerance
-
-    This prevents distant noise clusters from being counted
-    as successful target detections.
     """
 
     for detection in detected_targets:
@@ -138,10 +138,15 @@ def target_was_detected(true_target, detected_targets):
 
 
 # =========================================================
-# 4. RUN MONTE CARLO EXPERIMENT FOR ONE AMPLITUDE
+# 5. RUN MONTE CARLO EXPERIMENT FOR ONE AMPLITUDE
 # =========================================================
 
-def validate_amplitude(amplitude, amplitude_index):
+def validate_amplitude(
+    amplitude,
+    amplitude_index,
+    number_of_trials=NUM_TRIALS,
+):
+    validate_trial_count(number_of_trials)
 
     successful_detections = 0
 
@@ -157,13 +162,7 @@ def validate_amplitude(amplitude, amplitude_index):
     print(f"TESTING TARGET AMPLITUDE: {amplitude}")
     print("=" * 60)
 
-    for trial in range(NUM_TRIALS):
-
-        # Generate a different random seed for every trial.
-        #
-        # The same seed is used for the target and noise-only
-        # simulations within one trial. This ensures that
-        # both simulations contain identical noise.
+    for trial in range(number_of_trials):
 
         trial_seed = (
             BASE_CONFIG.random_seed
@@ -176,27 +175,21 @@ def validate_amplitude(amplitude, amplitude_index):
             random_seed=trial_seed,
         )
 
-        # -------------------------------------------------
         # A. Generate noise-only received pulses.
-        # -------------------------------------------------
 
         noise_only = simulate_received_pulses(
             trial_config,
             [],
         )
 
-        # -------------------------------------------------
         # B. Generate received pulses containing the target.
-        # -------------------------------------------------
 
         received_with_target = simulate_received_pulses(
             trial_config,
             [true_target],
         )
 
-        # -------------------------------------------------
         # C. Measure input SNR.
-        # -------------------------------------------------
 
         snr_db = calculate_input_snr_db(
             received_with_target,
@@ -205,21 +198,16 @@ def validate_amplitude(amplitude, amplitude_index):
 
         measured_snr_values.append(snr_db)
 
-        # -------------------------------------------------
         # D. Generate the Range-Doppler map.
-        # -------------------------------------------------
 
         result = process_range_doppler(
             received_with_target,
             trial_config,
         )
 
-        # Convert complex Range-Doppler values into power.
         power_map = np.abs(result.range_doppler_map) ** 2
 
-        # -------------------------------------------------
         # E. Apply 2D CA-CFAR.
-        # -------------------------------------------------
 
         detections, threshold_map, noise_map = ca_cfar_2d(
             power_map,
@@ -228,9 +216,7 @@ def validate_amplitude(amplitude, amplitude_index):
             pfa=PFA,
         )
 
-        # -------------------------------------------------
         # F. Extract detection clusters.
-        # -------------------------------------------------
 
         extracted_targets = extract_targets(
             detections,
@@ -240,24 +226,24 @@ def validate_amplitude(amplitude, amplitude_index):
             min_cluster_size=MIN_CLUSTER_SIZE,
         )
 
-        # -------------------------------------------------
         # G. Check whether the actual target was detected.
-        # -------------------------------------------------
 
         if target_was_detected(true_target, extracted_targets):
             successful_detections += 1
 
-        # Display progress every 20 trials.
-        if (trial + 1) % 20 == 0:
+        if (
+            (trial + 1) % 20 == 0
+            or trial + 1 == number_of_trials
+        ):
             print(
-                f"Completed {trial + 1}/{NUM_TRIALS} trials"
+                f"Completed {trial + 1}/{number_of_trials} trials"
             )
 
-    # -----------------------------------------------------
     # H. Calculate Pd and average input SNR.
-    # -----------------------------------------------------
 
-    pd = successful_detections / NUM_TRIALS
+    failed_detections = number_of_trials - successful_detections
+
+    pd = successful_detections / number_of_trials
 
     average_snr_db = float(np.mean(measured_snr_values))
 
@@ -265,47 +251,57 @@ def validate_amplitude(amplitude, amplitude_index):
     print(f"Amplitude: {amplitude}")
     print(f"Average input SNR: {average_snr_db:.2f} dB")
     print(f"Successful detections: {successful_detections}")
-    print(f"Failed detections: {NUM_TRIALS - successful_detections}")
+    print(f"Failed detections: {failed_detections}")
     print(f"Probability of Detection: {pd:.4f}")
     print(f"Probability of Detection (%): {pd * 100:.2f}%")
 
-    return average_snr_db, pd
+    return {
+        "amplitude": amplitude,
+        "number_of_trials": number_of_trials,
+        "average_snr_db": average_snr_db,
+        "successful_detections": successful_detections,
+        "failed_detections": failed_detections,
+        "pd": pd,
+        "pd_percent": pd * 100,
+    }
 
 
 # =========================================================
-# 5. MAIN EXPERIMENT
+# 6. MAIN EXPERIMENT
 # =========================================================
 
-def main():
+def main(number_of_trials=NUM_TRIALS):
+
+    validate_trial_count(number_of_trials)
 
     print("=" * 65)
     print("RADARIQ - SNR VERSUS PROBABILITY OF DETECTION")
     print("=" * 65)
 
-    print(f"Monte Carlo trials per amplitude: {NUM_TRIALS}")
+    print(f"Monte Carlo trials per amplitude: {number_of_trials}")
     print(f"Number of amplitude levels: {len(AMPLITUDES)}")
-    print(f"Total trials: {NUM_TRIALS * len(AMPLITUDES)}")
+    print(f"Total trials: {number_of_trials * len(AMPLITUDES)}")
     print(f"Desired Pfa: {PFA}")
 
     print(f"Target range: {TARGET_RANGE_M} m")
     print(f"Target velocity: {TARGET_VELOCITY_MPS} m/s")
 
-    snr_results = []
-    pd_results = []
+    amplitude_results = []
 
     # Test every amplitude independently.
+
     for index, amplitude in enumerate(AMPLITUDES):
 
-        average_snr, pd = validate_amplitude(
+        result = validate_amplitude(
             amplitude,
             index + 1,
+            number_of_trials=number_of_trials,
         )
 
-        snr_results.append(average_snr)
-        pd_results.append(pd)
+        amplitude_results.append(result)
 
     # -----------------------------------------------------
-    # 6. PRINT FINAL RESULTS
+    # 7. PRINT FINAL RESULTS
     # -----------------------------------------------------
 
     print("\n" + "=" * 65)
@@ -320,28 +316,32 @@ def main():
 
     print("-" * 65)
 
-    for amplitude, snr, pd in zip(
-        AMPLITUDES,
-        snr_results,
-        pd_results,
-    ):
+    for result in amplitude_results:
 
         print(
-            f"{amplitude:<15.3f}"
-            f"{snr:<20.2f}"
-            f"{pd * 100:<15.2f}"
+            f"{result['amplitude']:<15.3f}"
+            f"{result['average_snr_db']:<20.2f}"
+            f"{result['pd_percent']:<15.2f}"
         )
 
     # -----------------------------------------------------
-    # 7. PLOT SNR VERSUS PROBABILITY OF DETECTION
+    # 8. PLOT SNR VERSUS PROBABILITY OF DETECTION
     # -----------------------------------------------------
 
-    # Sort results by SNR for a clear graph.
-    sorted_indices = np.argsort(snr_results)
+    sorted_results = sorted(
+        amplitude_results,
+        key=lambda result: result["average_snr_db"],
+    )
 
-    sorted_snr = np.array(snr_results)[sorted_indices]
+    sorted_snr = np.array([
+        result["average_snr_db"]
+        for result in sorted_results
+    ])
 
-    sorted_pd = np.array(pd_results)[sorted_indices]
+    sorted_pd = np.array([
+        result["pd"]
+        for result in sorted_results
+    ])
 
     plt.figure(figsize=(10, 6))
 
@@ -364,7 +364,6 @@ def main():
 
     plt.tight_layout()
 
-    # Save the graph in the project root directory.
     plt.savefig(
         "pd_vs_snr.png",
         dpi=300,
@@ -374,12 +373,78 @@ def main():
 
     plt.show()
 
+    # -----------------------------------------------------
+    # 9. CALCULATE OVERALL RESULTS
+    # -----------------------------------------------------
+
+    total_trials = sum(
+        result["number_of_trials"]
+        for result in amplitude_results
+    )
+
+    total_successful = sum(
+        result["successful_detections"]
+        for result in amplitude_results
+    )
+
+    total_failed = sum(
+        result["failed_detections"]
+        for result in amplitude_results
+    )
+
+    overall_pd = (
+        total_successful / total_trials
+        if total_trials > 0
+        else 0.0
+    )
+
+    print("\nOVERALL SNR VALIDATION RESULTS")
+    print("-" * 45)
+    print(f"Total trials: {total_trials}")
+    print(f"Successful detections: {total_successful}")
+    print(f"Failed detections: {total_failed}")
+    print(f"Overall Pd: {overall_pd:.4f}")
+    print(f"Overall Pd (%): {overall_pd * 100:.2f}%")
+
     print("\nSNR VALIDATION COMPLETE")
+
+    validation_results = {
+        "number_of_trials_per_amplitude": number_of_trials,
+        "number_of_amplitude_levels": len(AMPLITUDES),
+        "total_trials": total_trials,
+        "desired_pfa": PFA,
+        "target_range_m": TARGET_RANGE_M,
+        "target_velocity_mps": TARGET_VELOCITY_MPS,
+        "range_tolerance_m": RANGE_TOLERANCE_M,
+        "velocity_tolerance_mps": VELOCITY_TOLERANCE_MPS,
+        "total_successful_detections": total_successful,
+        "total_failed_detections": total_failed,
+        "overall_pd": overall_pd,
+        "overall_pd_percent": overall_pd * 100,
+        "amplitudes": amplitude_results,
+    }
+
+    return validation_results
 
 
 # =========================================================
-# 8. PROGRAM ENTRY POINT
+# 10. PROGRAM ENTRY POINT
 # =========================================================
 
 if __name__ == "__main__":
-    main()
+
+    results = main()
+
+    print("\nRETURNED STRUCTURED RESULTS")
+    print("=" * 60)
+
+    print(f"Total trials: {results['total_trials']}")
+    print(f"Overall Pd: {results['overall_pd_percent']:.2f}%")
+
+    for result in results["amplitudes"]:
+
+        print(
+            f"Amplitude: {result['amplitude']:.3f} | "
+            f"SNR: {result['average_snr_db']:.2f} dB | "
+            f"Pd: {result['pd_percent']:.2f}%"
+        )

@@ -1,0 +1,20 @@
+Continue my RadarIQ project from our previous conversation. Read the available conversation context carefully before suggesting anything.
+
+**Project details**
+- Local path: `E:\RadarIQ`
+- GitHub repository: `sundaramairman6399-afk/RadarIQ`
+- Branch: `feature/doppler-range-doppler`
+- Python virtual environment: `.venv`
+- Dashboard: Streamlit
+- Tech stack: Python, NumPy, SciPy, Matplotlib, Streamlit, Plotly and pandas.
+
+**What is already completed**
+- Radar signal simulation and processing
+- Matched filtering and range processing
+- Doppler processing and Range-Doppler maps
+- 1D and 2D CA-CFAR detection
+- Target extraction and clustering
+- Monte Carlo CFAR validation
+- Probability of Detection (Pd) validation
+- SNR versus Pd validation
+- Initial Streamlit dashboard with Range
